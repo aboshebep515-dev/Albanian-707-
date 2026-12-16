@@ -1,0 +1,90 @@
+
+name: Build Torath Al-Albani APK
+
+on:
+  push:
+    paths:
+      - "torath-source.part1"
+      - "torath-source-1.part2"
+      - "torath-source.part3"
+      - ".github/workflows/build-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Assemble and test ZIP
+        run: |
+          set -e
+          cat torath-source.part1 torath-source-1.part2 torath-source.part3 > source.zip
+          unzip -t source.zip
+          mkdir extracted
+          unzip -q source.zip -d extracted
+          find extracted -maxdepth 4 -type f | head -200
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Build APK
+        run: |
+          set -e
+          ROOT="$GITHUB_WORKSPACE/extracted"
+
+          GRADLEW=$(find "$ROOT" -type f -name gradlew -print -quit)
+
+          if [ -n "$GRADLEW" ]; then
+            cd "$(dirname "$GRADLEW")"
+            chmod +x gradlew
+            ./gradlew assembleDebug --no-daemon
+
+          else
+            PKG=$(find "$ROOT" -type f -name package.json -print -quit)
+
+            if [ -z "$PKG" ]; then
+              echo "No Android or Node project found."
+              exit 1
+            fi
+
+            cd "$(dirname "$PKG")"
+
+            if [ -f package-lock.json ]; then
+              npm ci
+            else
+              npm install
+            fi
+
+            if node -e "const p=require('./package.json');process.exit(p.dependencies?.['@capacitor/android']||p.devDependencies?.['@capacitor/android']?0:1)"; then
+              npx cap sync android
+              cd android
+              chmod +x gradlew
+              ./gradlew assembleDebug --no-daemon
+            else
+              echo "No Android wrapper found."
+              exit 1
+            fi
+          fi
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: torath-alalbani-debug-apk
+          path: extracted/**/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
